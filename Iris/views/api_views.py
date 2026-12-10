@@ -1,148 +1,142 @@
-import __main__
-import os
-import importlib.util
-import inspect
-from flask import Blueprint, request, jsonify
-from models.database import ApiScript, ApiToken
-from core.logging import logs
-import sys
+import base64
+import json
 import zpp_store
+from flask import Blueprint, request, jsonify, current_app
+
+from core.auth import current_user
+from core.environment_manager import EnvironmentContext
+from core.logging import logs
+from core.runtime import RuntimeFailure
+from core.state import hub
+from models.database import db, ApiScript, ApiToken
+
 
 class ApiContext:
     def __init__(self, request, token_str, username, script_environment_vars=None, token_environment_vars=None):
         self.request = request
         self.token = token_str
         self.username = username
-        
-        # Start with script environment variables
-        script_environment_vars = script_environment_vars if script_environment_vars is not None else {}
-        token_environment_vars = token_environment_vars if token_environment_vars is not None else {}
-            
-        self.token_environment_vars = zpp_store.structure(token_environment_vars)
-        self.script_environment_vars = zpp_store.structure(script_environment_vars)
+        self.token_environment_vars = zpp_store.structure(token_environment_vars or {})
+        self.script_environment_vars = zpp_store.structure(script_environment_vars or {})
+
+
+def remote_context(request, token_str, username, script_vars, token_vars):
+    """Contexte transmis au processus d'une API isolée (le cookie de session n'en fait pas partie)."""
+    body = request.get_data()
+    return {
+        'request': {'method': request.method, 'url': request.url, 'remote_addr': request.remote_addr,
+                    'headers': [(k, v) for k, v in request.headers if k.lower() != 'cookie'],
+                    'args': list(request.args.items(multi=True)), 'form': list(request.form.items(multi=True)),
+                    'body': base64.b64encode(body).decode()},
+        'token': token_str, 'username': username,
+        'script_vars': script_vars or {}, 'token_vars': token_vars or {},
+    }
+
 
 api_bp = Blueprint('api', __name__, url_prefix='/api')
 
-FABRIC_DIR = 'fabric'
-
 
 def failed_api(message, status_code):
-    if __main__.backend.enable_auto_protect:
-        response = __main__.backend.protect.auto_protect()
-        if response:
-            return response
-
+    """Réponse d'échec, comptée pour le bannissement."""
+    protect = hub().protect
+    if protect:
+        protect.record_failure()
     return jsonify({"error": message}), status_code
 
 
-@api_bp.route('/<script_name>')
+def is_app_error(result):
+    """Réponse HTTP 200 dont le contenu annonce un échec."""
+    return isinstance(result, dict) and (result.get('status') == 'error' or 'error' in result)
+
+
+@api_bp.route('/<script_name>', methods=['GET', 'POST', 'PUT', 'HEAD', 'DELETE', 'PATCH', 'OPTIONS', 'CONNECT', 'TRACE'])
 def api_hub(script_name):
-    if __main__.backend.debug:
-        logs(f"Tentative d'accès à l'api", status='debug', component='api', request_info=request.url, api_name=script_name)
-
-    token_str = None
-    token_id = None
     token = None
+    token_ref = None
+
+    def log(message, status, **extra):
+        logs(message, status=status, component='api', token=token_ref,
+             request_info=request.url, api_name=script_name, **extra)
+
     try:
-        if '..' in script_name or '/' in script_name:
-            logs(f"Nom d'api invalide", status='bad_request', component='api', request_info=request.url, api_name=script_name)
-            return failed_api("Nom d'api invalide", 400)
-            #return jsonify({"error": "Invalid script name"}), 400
+        script = db.session.get(ApiScript, script_name)
+        if script is None:
+            log("API inexistante", 'bad_request')
+            return failed_api("API introuvable", 404)
 
-        """
-        script_path = os.path.join(FABRIC_DIR, f"{script_name}.py")
-        if not os.path.exists(script_path):
-            logs(f'api inexistante', status='bad_request', component='api', request_info=request.url, api_name=script_name)
-            return failed_api("Script not found", 404)
-            #return jsonify({"error": "Script not found"}), 404
-        """
+        if not script.is_online:
+            log('api offline', 'error')
+            # Pas de bannissement : une API hors ligne ne permet aucun essai répété utile
+            return jsonify({'error': 'api offline'}), 503
 
-        # Vérification des permissions
-        script_db = ApiScript.query.get(script_name)
-        if script_db:
-            if not script_db.is_online:
-                logs(f'api offline', status='error', component='api', request_info=request.url, api_name=script_name)
-                #Pas de Fail2Ban sur cette requête car juste si offline, pas de bruteforce possible
-                return jsonify({'error': 'api offline'}), 503
-            if not script_db.is_public:
-                auth_header = request.headers.get('Authorization')
-                if not auth_header or not auth_header.startswith('Bearer '):
-                    logs(f"Authentification requise", status='unauthorized', component='api', request_info=request.url, api_name=script_name)
-                    return failed_api("Authentification requise", 401)
-                
-                token_str = auth_header.split(" ")[1]
-                token = ApiToken.query.filter_by(token=token_str).first()
-                if not token:
-                    logs(f"Le token utilisé est invalide", status='unauthorized', component='api', token=token_str, request_info=request.url, api_name=script_name)
-                    return failed_api("Le token utilisé est invalide", 403)
-                    #return jsonify({"error": "Invalid or inactive token"}), 403
+        if not script.is_public:
+            auth_header = request.headers.get('Authorization')
+            if not auth_header or not auth_header.startswith('Bearer '):
+                log("Authentification requise", 'unauthorized')
+                return failed_api("Authentification requise", 401)
 
-                if not token.is_active:
-                    logs(f"Le token utilisé est désactivé", status='unauthorized', component='api', token=token_str, request_info=request.url, api_name=script_name)
-                    return failed_api("Le token utilisé est désactivé", 403)
-                
-                token_id = token.id
+            token = ApiToken.query.filter_by(token=auth_header[len('Bearer '):].strip()).first()
+            if not token:
+                log("Le token utilisé est invalide", 'unauthorized')
+                return failed_api("Le token utilisé est invalide", 403)
+            token_ref = f"#{token.id}"
+            if not token.is_active:
+                log("Le token utilisé est désactivé", 'unauthorized')
+                return failed_api("Le token utilisé est désactivé", 403)
+            if token.token_type == 'app' and script not in token.accessible_scripts:
+                log("Le token utilisé n'a pas les permissions pour cette api", 'unauthorized')
+                return failed_api("Le token utilisé n'a pas les permissions pour cette api", 403)
 
-                # Nouvelle logique de vérification des permissions du token
-                if token.token_type == 'app':
-                    # Vérifier si le script demandé fait partie des scripts accessibles par ce token
-                    if script_db not in token.accessible_scripts:
-                        logs(f"Le token utilisé n'a pas les permissions pour cette api", status='unauthorized', component='api', token=token_str, request_info=request.url, api_name=script_name)
-                        return failed_api("Le token utilisé n'a pas les permissions pour cette api", 403)
-                        #return jsonify({"error": "Token does not have access to this API"}), 403
-                # Si token.token_type == 'universal', l'accès est implicitement accordé ici
-
-        if not script_db.path:
-            logs(f"Chemin de l'api inexistante dans la base", status='bad_request', component='api', request_info=request.url)
+        if not script.path:
+            log("Chemin de l'api inexistante dans la base", 'bad_request')
             return failed_api("Chemin de l'api inexistante dans la base", 404)
 
+        env_name, relpath = script.env_name, script.path
+        loaded = hub().runtime.describe(relpath, env_name)
+        if not loaded.func:
+            log(f"API non chargée: {loaded.error or 'aucun @entrypoint'}", 'error')
+            return jsonify({"error": "API indisponible"}), 500
 
-        script_path = os.path.join(FABRIC_DIR, script_db.path)
-
-        dir_path = os.path.dirname(script_path)
-        sys.path.append(dir_path)
-
-        spec = importlib.util.spec_from_file_location(script_name, script_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        main_func = None
-        for name, func in inspect.getmembers(module, inspect.isfunction):
-            if hasattr(func, '_is_entrypoint') and func._is_entrypoint:
-                main_func = func
-                break
-        
-        if main_func is None:
-            logs(f"Aucun @entrypoint trouvé", status='error', component='api', token=token_str, request_info=request.url, api_name=script_name)
-            sys.path.remove(dir_path)
-            return jsonify({"error": f"Aucun @entrypoint trouvé dans {script_name}"}), 500
-
-        func_args = inspect.signature(main_func).parameters
         query_params = request.args.to_dict()
-        
-        missing_args = [name for name, param in func_args.items() if param.default == inspect.Parameter.empty and name not in query_params]
-        if missing_args:
-            logs(f"Arguments manquants {', '.join(missing_args)}", status='bad_request', component='api', token=token_str, request_info=request.url, result=str(missing_args), api_name=script_name)
-            sys.path.remove(dir_path)
-            return failed_api(f"Arguments manquants: {', '.join(missing_args)}", 400)
-            #return jsonify({"error": f"Missing required arguments: {', '.join(missing_args)}"}), 400
+        missing = [p['name'] for p in loaded.params if p['required'] and p['name'] not in query_params]
+        if missing:
+            log(f"Arguments manquants {', '.join(missing)}", 'bad_request', result=str(missing))
+            return failed_api(f"Arguments manquants: {', '.join(missing)}", 400)
 
-        call_args = {name: query_params[name] for name in func_args if name in query_params}
+        call_args = {p['name']: query_params[p['name']] for p in loaded.params if p['name'] in query_params}
+        user = current_user()
+        username = user.username if user else None
+        token_value = token.token if token else None
+        script_vars = script.environment_vars
+        token_vars = token.environment_vars if token else None
+        # Libère la connexion à la base pendant l'exécution du script
+        db.session.close()
 
-        from core.environment_manager import EnvironmentContext
+        if env_name:
+            context = remote_context(request, token_value, username, script_vars, token_vars)
+            body = hub().runtime.call(script_name, relpath, env_name, call_args, context)
+            result = json.loads(body)
+            response = current_app.response_class(body + "\n", mimetype='application/json')
+        else:
+            context = ApiContext(request, token_value, username, script_vars, token_vars)
+            with EnvironmentContext(context):
+                result = loaded.func(**call_args)
+            response = jsonify(result)
 
-        from views.utils import construct_context
-        context = construct_context()
-        # Create API context
-        api_context_instance = ApiContext(request, token_str, context['username'], script_db.environment_vars, token.environment_vars if token else None)
+        logged = json.dumps(result, default=str, ensure_ascii=False)
+        if is_app_error(result):
+            log("L'api a renvoyé une erreur", 'app_error', result=logged)
+        else:
+            log("Accès à l'api réussi", 'success', result=logged)
+        return response
 
-        with EnvironmentContext(api_context_instance):
-            result = main_func(**call_args)
-
-        sys.path.remove(dir_path)
-        logs(f"Accès à l'api réussi", status='success', component='api', token=token_str, request_info=request.url, result=str(result), api_name=script_name)
-        return jsonify(result)
+    except RuntimeFailure as e:
+        log(f"Erreur lors de l'accès à l'api: {e}", 'error', result=e.trace or str(e))
+        status = {'env': 503, 'timeout': 504}.get(e.kind, 500)
+        message = {'env': "API indisponible", 'load': "API indisponible",
+                   'timeout': "L'API a dépassé la durée maximale"}.get(e.kind, "Erreur lors de l'accès à l'api")
+        return jsonify({"error": message}), status
 
     except Exception as e:
-        logs(f"Erreur lors de l'accès à l'api: {e}", status='error', component='api', token=token_str, request_info=request.url, result=str(e), api_name=script_name)
-        return jsonify({"error": f"Erreur lors de l'accès à l'api"}), 500
+        log(f"Erreur lors de l'accès à l'api: {e}", 'error', result=str(e))
+        return jsonify({"error": "Erreur lors de l'accès à l'api"}), 500

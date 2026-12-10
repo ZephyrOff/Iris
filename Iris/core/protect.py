@@ -1,6 +1,6 @@
-import __main__
 import time
 import ipaddress
+import threading
 from flask import make_response, request, jsonify
 from core.error import restricted_access_error
 from core.logging import logs
@@ -8,75 +8,103 @@ from core.logging import logs
 
 class Fail2Ban:
     def __init__(self, app, blacklist, whitelist, max_fail, fail_interval, ban_time):
-        self.app = app
-        self.blacklist = blacklist
-        self.whitelist = whitelist
+        self.blacklist = self._networks(blacklist)
+        self.whitelist = self._networks(whitelist)
         self.max_fail = max_fail
         self.fail_interval = fail_interval
         self.ban_time = ban_time
 
-        self.init_fail2ban()
+        self.failed_attempts = {}   # { ip: [timestamps] }
+        self.ban_timestamps = {}    # { ip: ban_start_time }
+        self._logged = {}           # { ip: dernier log de blocage }
+        self._lock = threading.Lock()
 
-    def init_fail2ban(self):
-        self.failed_attempts = {}       # { ip: [timestamps] }
-        self.ban_timestamps = {}        # { ip: ban_start_time }
-        self.failed_attempts_threshold = self.max_fail
-        self.failed_attempts_time_window = self.fail_interval
+        app.before_request(self.block)
 
-        @self.app.before_request
-        def block_banned_ips():
-            ip = self.get_client_ip()
-            if ip in self.ban_timestamps:
-                ban_start = self.ban_timestamps[ip]
-                if time.time() - ban_start < self.ban_time:
-                    logs(f"IP {ip} temporairement bloquée pour activité suspecte", status='info', component='system')
-                    if request.path.startswith('/api'):
-                         return jsonify({"error": "Votre accès est temporairement bloquée"}), 403
-                    else:
-                        return make_response("Votre accès est temporairement bloquée.", 403)
-                else:
-                    # Déban automatique après expiration
-                    del self.ban_timestamps[ip]
-                    self.failed_attempts.pop(ip, None)  # Réinitialiser les échecs aussi
+    def _refuse(self, message):
+        if request.path.startswith('/api'):
+            return jsonify({"error": message}), 403
+        return make_response(message, 403)
 
-        #logs(f"Auto-protection activée", status='success', component='system')
-
-
-    def handle_failed_attempt(self, ip):
+    def _log_once(self, ip, message):
+        # Une ligne par IP et par période, pas une par requête refusée
         now = time.time()
-        attempts = self.failed_attempts.get(ip, [])
-        attempts = [ts for ts in attempts if now - ts < self.failed_attempts_time_window]
-        attempts.append(now)
-        self.failed_attempts[ip] = attempts
+        if now - self._logged.get(ip, 0) >= self.ban_time:
+            self._logged[ip] = now
+            logs(message, status='warning', component='system')
 
-        if len(attempts) >= self.failed_attempts_threshold:
-            self.ban_timestamps[ip] = now
-            print(f"IP {ip} a été temporairement bannie pour {self.ban_time} secondes.")
-
-    def auto_protect(self):
-        ip = self.get_client_ip()
+    def block(self):
+        ip = request.remote_addr
         if self.is_ip_blacklisted(ip):
+            self._log_once(ip, f"IP {ip} refusée (liste noire)")
             if request.path.startswith('/api'):
-                return jsonify({"error": "Votre accès est restreint pendant une durée indéterminée"}), 403
-            else:
-                return make_response(restricted_access_error(), 403)
+                return self._refuse("Votre accès est restreint pendant une durée indéterminée")
+            return make_response(restricted_access_error(), 403)
 
-        if not self.is_ip_whitelisted(ip):
-            self.handle_failed_attempt(ip)
+        with self._lock:
+            ban_start = self.ban_timestamps.get(ip)
+            if ban_start is not None and time.time() - ban_start >= self.ban_time:
+                self.unban(ip, locked=True)
+                ban_start = None
 
-    def get_client_ip(self):
-        return request.remote_addr
+        if ban_start is not None:
+            self._log_once(ip, f"IP {ip} temporairement bloquée pour activité suspecte")
+            return self._refuse("Votre accès est temporairement bloqué")
+
+    def record_failure(self):
+        ip = request.remote_addr
+        if self.is_ip_whitelisted(ip):
+            return
+        now = time.time()
+        banned = False
+        with self._lock:
+            attempts = [ts for ts in self.failed_attempts.get(ip, []) if now - ts < self.fail_interval]
+            attempts.append(now)
+            self.failed_attempts[ip] = attempts
+            if len(attempts) >= self.max_fail:
+                banned = ip not in self.ban_timestamps
+                self.ban_timestamps[ip] = now
+        # Hors du verrou : l'écriture en base peut attendre
+        if banned:
+            logs(f"IP {ip} bannie pour {self.ban_time} secondes", status='warning', component='system')
+
+    def unban(self, ip, locked=False):
+        if not locked:
+            with self._lock:
+                return self.unban(ip, locked=True)
+        found = self.ban_timestamps.pop(ip, None) is not None
+        self.failed_attempts.pop(ip, None)
+        self._logged.pop(ip, None)
+        return found
+
+    def active_bans(self):
+        now = time.time()
+        with self._lock:
+            return {ip: ts for ip, ts in self.ban_timestamps.items() if now - ts < self.ban_time}
+
+    @staticmethod
+    def _networks(entries):
+        """Une entrée invalide est signalée et ignorée sans annuler le reste de la liste."""
+        if isinstance(entries, str):
+            entries = [] if entries.strip().lower() in ('', 'null', 'none') else entries.split(',')
+        networks = []
+        for entry in entries or []:
+            try:
+                networks.append(ipaddress.ip_network(str(entry).strip(), strict=False))
+            except ValueError:
+                print(f"auto_protect : adresse ignorée car invalide : {entry!r}")
+        return networks
+
+    @staticmethod
+    def _matches(ip, networks):
+        try:
+            client_ip = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(client_ip in network for network in networks)
 
     def is_ip_whitelisted(self, ip):
-        try:
-            client_ip = ipaddress.ip_address(ip)
-            return any(client_ip in ipaddress.ip_network(entry, strict=False) for entry in self.whitelist)
-        except ValueError:
-            return False
+        return self._matches(ip, self.whitelist)
 
     def is_ip_blacklisted(self, ip):
-        try:
-            client_ip = ipaddress.ip_address(ip)
-            return any(client_ip in ipaddress.ip_network(entry, strict=False) for entry in self.blacklist)
-        except ValueError:
-            return False
+        return self._matches(ip, self.blacklist)

@@ -1,0 +1,44 @@
+server:
+  host: 127.0.0.1
+  port: 4444
+  template_dir: templates
+  static_dir: static
+  behind_proxy: true      # mettre false si aucun reverse proxy : sinon l'IP cliente est falsifiable
+  threads: 16
+
+# python -c "import secrets; print(secrets.token_hex(32))"
+secret_key: A_REMPLACER
+
+app:
+  mode: PROD              # PROD = waitress, DEV = serveur Flask
+  debug: false
+  auth: true
+  admin: true
+  home: true
+  cookie_secure: false    # true si le site est servi en HTTPS
+  session_hours: 60
+
+auto_protect:
+  enable: true
+  blacklist: []
+  whitelist: []
+  max_fail: 5
+  fail_interval: 300
+  ban_time: 300
+
+logs:
+  retention_days: 90      # utilisé par "python manage.py purge"
+  store_request_body: false
+
+packages:                 # installation des dépendances des APIs isolées
+  allow_install: true     # false : aucune installation depuis l'interface
+  proxy: ""               # ex. http://proxy.exemple:8080
+  index_url: ""           # dépôt interne, sinon PyPI
+
+isolation:
+  idle_timeout: 600       # arrêt du processus d'une API inactive, en secondes (0 : jamais)
+  timeout: 300            # durée maximale d'un appel, en secondes (0 : illimitée)
+
+database:
+  engine: sqlite
+  filename: hub.db

@@ -1,2 +1,162 @@
-{% include 'admin/partials/_api_scripts_table.html' %}
-{% include 'admin/partials/_api_tokens_table.html' %}
+{% from '_macros.html' import icon %}
+<div class="row between">
+    <h1>Vue d'ensemble</h1>
+    {% if usage %}
+    <div class="seg" role="group" aria-label="Période">
+        {% for value, label in [(24, '24 h'), (168, '7 jours')] %}
+        <a href="#" data-path="{{ url_for('admin.dashboard_content', hours=value) }}" class="{{ 'on' if usage.hours == value }}">{{ label }}</a>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+
+{% if usage %}
+<div class="kpis">
+    <div class="kpi"><span class="muted">Appels</span><strong>{{ usage.calls | number }}</strong>
+        <span class="muted small">{{ 'sur 24 heures' if usage.hours == 24 else 'sur 7 jours' }}</span></div>
+    <div class="kpi"><span class="muted">Taux d'erreur</span><strong>{{ ('%.1f' % (usage.rate * 100)).replace('.', ',') }} %</strong>
+        <span class="small {{ 'text-warn' if usage.errors else 'text-ok' }}">{{ usage.errors | number }} en erreur</span></div>
+    <div class="kpi"><span class="muted">Latence p95</span><strong>{{ usage.p95 | duration }}</strong>
+        <span class="small muted">{{ usage.slowest or ' ' }}</span></div>
+    <div class="kpi"><span class="muted">IP bloquées</span><strong>{{ usage.banned if usage.banned is not none else '–' }}</strong>
+        <span class="small {{ 'text-bad' if usage.banned else 'muted' }}">{{ 'protection désactivée' if usage.banned is none else 'en ce moment' }}</span></div>
+</div>
+{% endif %}
+
+{% for script in scripts if script.load_error %}
+<div class="alert bad">
+    <span class="dot bad"><span><strong>{{ script.id }}</strong> ne se charge pas, sa configuration est conservée.
+        {% if role == 'admin' %}<span class="muted">{{ script.load_error }}</span>{% endif %}</span></span>
+        {% if role == 'admin' %}<button type="button" class="btn btn-line" data-drawer="{{ url_for('admin.workshop', script_id=script.id) }}">Atelier</button>{% endif %}
+</div>
+{% endfor %}
+
+{% if usage %}
+<section class="card">
+    <div class="row between"><h2>Trafic</h2><span class="muted small">{{ usage.calls | number }} appels, erreurs en rouge</span></div>
+    {% set peak = (usage.series | map(attribute='calls') | max) or 1 %}
+    <div class="bars" role="img" aria-label="Volume d'appels sur la période">
+        {% for slot in usage.series %}
+        <div title="{{ slot.label }} : {{ slot.calls }} appels, {{ slot.errors }} erreurs">
+            <i style="height: {{ (slot.calls - slot.errors) * 100 / peak }}%"></i>
+            <i class="err" style="height: {{ slot.errors * 100 / peak }}%"></i>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="row between muted small"><span>{{ usage.series[0].label }}</span><span>maintenant</span></div>
+</section>
+{% endif %}
+
+<section class="card" data-filter-scope>
+    <div class="row between">
+        <h2>APIs</h2>
+        <div class="seg" role="group" aria-label="Filtrer par accès">
+            <button type="button" class="on" data-show="">Toutes</button>
+            <button type="button" data-show="public">Publiques</button>
+            <button type="button" data-show="private">Privées</button>
+            <button type="button" data-show="hidden">Masquées</button>
+        </div>
+    </div>
+    <div>
+        {% for script in scripts %}
+        {% set api = usage.by_api[script.id] if usage else none %}
+        <div class="line" data-kind="{{ 'public' if script.is_public else 'private' }}{{ ' hidden' if script.is_hidden }}">
+            <div class="col" style="flex: 2 1 240px">
+                <span class="api-name">{{ script.id }}</span>
+                <span class="muted small">{{ script.description or '' }}</span>
+            </div>
+            <div style="flex: 0 0 104px">
+                {% if api %}<span class="dot {{ api.health[1] }}">{{ api.health[0] }}</span>
+                {% elif script.load_error %}<span class="dot bad">En échec</span>
+                {% else %}<span class="dot {{ 'ok' if script.is_online else 'off' }}">{{ 'En ligne' if script.is_online else 'Hors ligne' }}</span>{% endif %}
+            </div>
+            <div class="row" style="flex: 0 0 150px; gap: 6px">
+                <span class="tag">{{ 'Publique' if script.is_public else 'Privée' }}</span>
+                {% if script.is_hidden %}<span class="tag warn">Masquée</span>{% endif %}
+                {% if script.env_name %}<span class="tag accent">Isolée</span>{% endif %}
+            </div>
+            {% if api %}
+            <div style="flex: 1 1 140px">
+                {% set top = (api.series | max) or 1 %}
+                <svg class="spark {{ api.health[1] }}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+                    <polyline points="{% for v in api.series %}{{ '%.1f' % (loop.index0 * 100 / (api.series | length - 1)) }},{{ '%.1f' % (30 - v * 27 / top) }} {% endfor %}"></polyline>
+                </svg>
+            </div>
+            <div class="right" style="flex: 0 0 68px" title="Appels">{{ api.calls | number }}</div>
+            <div class="right mono" style="flex: 0 0 62px" title="Latence p95 (moyenne : {{ api.average | duration }})">{{ api.p95 | duration }}</div>
+            {% else %}
+            <span class="grow"></span>
+            {% endif %}
+            {% if role == 'admin' %}
+            <form data-ajax method="post" action="{{ url_for('admin.toggle_api_online_status', script_name=script.id) }}" style="margin: 0">
+                <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if script.is_online else 'false' }}" aria-label="{{ script.id }} en ligne" title="{{ 'Mettre hors ligne' if script.is_online else 'Mettre en ligne' }}"><span></span></button>
+            </form>
+            <details class="menu">
+                <summary class="icon-btn" aria-label="Actions pour {{ script.id }}">{{ icon('more') }}</summary>
+                <div class="menu-list">
+                    <button type="button" data-drawer="{{ url_for('root.api_details', script_name=script.id) if home_enabled else '' }}" {% if not home_enabled %}hidden{% endif %}>Détail et essai</button>
+                    <button type="button" data-drawer="{{ url_for('admin.edit_api_script_content', script_id=script.id) }}">Modifier</button>
+                    <button type="button" data-drawer="{{ url_for('admin.get_environment_vars_form', script_id=script.id) }}">Variables</button>
+                    <button type="button" data-drawer="{{ url_for('admin.workshop', script_id=script.id) }}">Atelier</button>
+                    <form data-ajax method="post" action="{{ url_for('admin.toggle_api_public_status', script_name=script.id) }}">
+                        <button type="submit">{{ 'Rendre privée' if script.is_public else 'Rendre publique' }}</button>
+                    </form>
+                    <form data-ajax method="post" action="{{ url_for('admin.toggle_api_hidden_status', script_name=script.id) }}">
+                        <button type="submit">{{ "Afficher sur l'accueil" if script.is_hidden else "Masquer de l'accueil" }}</button>
+                    </form>
+                </div>
+            </details>
+            {% endif %}
+        </div>
+        {% else %}
+        <div class="empty">Aucune API disponible.</div>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="card">
+    <div class="row between">
+        <h2>Tokens</h2>
+        <button type="button" class="btn btn-main" data-drawer="{{ url_for('admin.create_token_form') }}">{{ icon('plus', 16) }} Nouveau token</button>
+    </div>
+    <div class="table-wrap">
+        <table class="table">
+            <thead><tr>
+                <th scope="col">Nom</th><th scope="col">Accès</th><th scope="col">Clé</th>
+                {% if usage %}<th scope="col">Appels</th>{% endif %}
+                <th scope="col">État</th><th scope="col" aria-label="Actions"></th>
+            </tr></thead>
+            <tbody>
+                {% for token in tokens %}
+                <tr>
+                    <td><div class="col"><strong>{{ token.name }}</strong><span class="muted small">{{ token.description or '' }}</span></div></td>
+                    <td>{% if token.token_type == 'universal' %}<span class="tag accent">Toutes les APIs</span>
+                        {% else %}{{ token.accessible_scripts | map(attribute='id') | join(', ') or '–' }}{% endif %}</td>
+                    <td><button type="button" class="key mono" data-secret="{{ token.token }}" aria-label="Afficher ou masquer la clé de {{ token.name }}">••••••••</button>
+                        <button type="button" class="icon-btn" data-copy-value="{{ token.token }}" aria-label="Copier la clé de {{ token.name }}">{{ icon('copy', 16) }}</button></td>
+                    {% if usage %}<td>{{ usage.token_calls.get(token.id, 0) | number }}</td>{% endif %}
+                    <td><span class="dot {{ 'ok' if token.is_active else 'off' }}">{{ 'Actif' if token.is_active else 'Inactif' }}</span></td>
+                    <td class="actions">
+                        <details class="menu">
+                            <summary class="icon-btn" aria-label="Actions pour {{ token.name }}">{{ icon('more') }}</summary>
+                            <div class="menu-list">
+                                <button type="button" data-drawer="{{ url_for('admin.edit_token_content', token_id=token.id) }}">Modifier</button>
+                                <button type="button" data-drawer="{{ url_for('admin.get_token_environment_vars_form', token_id=token.id) }}">Variables</button>
+                                <form data-ajax method="post" action="{{ url_for('admin.toggle_token_status', token_id=token.id) }}">
+                                    <button type="submit">{{ 'Désactiver' if token.is_active else 'Activer' }}</button>
+                                </form>
+                                <form data-ajax method="post" action="{{ url_for('admin.delete_token', token_id=token.id) }}"
+                                      data-confirm="Les applications qui utilisent ce token seront refusées immédiatement." data-confirm-word="{{ token.name }}">
+                                    <button type="submit" class="danger">Supprimer</button>
+                                </form>
+                            </div>
+                        </details>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" class="empty">Aucun token pour le moment.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>

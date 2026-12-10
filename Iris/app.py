@@ -1,193 +1,179 @@
-import os
-import __main__
-from flask import Flask, request, render_template_string
-
-from core.config import Config
-from datetime import datetime, UTC
-import time
-from models.database import db, init_db, User, LogSocket
-from views.api_views import api_bp
-from views.admin_views import admin_bp
-from views.views import route_bp
-from core.protect import Fail2Ban
-from core.error import error_404
-from core.logging import CustomWerkzeugLogHandler
-from core.fabric import refresh_db # Import refresh_db
 import logging
-import zpp_store
-    
+import os
+import secrets
+import time
+from datetime import datetime, timedelta, UTC
 
-class Backend():
-    def __init__(self):
-        self.notification_queue = []
-        self.whitelist_page = ["/.well-known/appspecific/com.chrome.devtools.json"]
-        self.app_settings = Config('settings.yaml').get()
-        self.app_settings = zpp_store.structure(self.app_settings)
+from flask import Flask, request, jsonify, render_template_string
+from sqlalchemy import text
+from werkzeug.middleware.proxy_fix import ProxyFix
 
-        template_dir = os.path.abspath(self.app_settings.get("server.template_dir", "templates"))
-        static_dir = os.path.abspath(self.app_settings.get("server.static_dir", "static"))
+from core.auth import check_csrf, csrf_token
+from core.config import Config
+from core.envs import Builder
+from core.error import error_404
+from core.fabric import refresh_db
+from core.logging import CustomWerkzeugLogHandler
+from core.notifications import attach_notifications
+from core.protect import Fail2Ban
+from core.redact import redact_body
+from core.registry import ScriptRegistry
+from core.runtime import Runtime
+from core.state import Hub, hub
+from models.database import db, init_db, User, ApiScript, LogSocket
+from views.admin import admin_bp
+from views.api_views import api_bp
+from views.formatting import FILTERS
+from views.views import route_bp
 
-        """Application Factory"""
-        self.app = Flask("Iris", template_folder=template_dir, static_folder=static_dir, instance_relative_config=True)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WHITELIST_PAGES = ["/.well-known/appspecific/com.chrome.devtools.json"]
 
-        self.auth_required = self.app_settings.get("app.auth", False)
-        self.admin_enable = self.app_settings.get("app.admin", False)
-        self.home_enable = self.app_settings.get("app.home", False)
-        
-        # Register Blueprints
-        self.app.register_blueprint(api_bp)
 
-        if self.home_enable:
-            self.app.register_blueprint(route_bp)
+def create_app(config_path=os.path.join(BASE_DIR, 'settings.yaml'), instance_path=None):
+    """Application factory (utilisable par un serveur WSGI)."""
+    config = Config(config_path)
+    state = Hub(config, BASE_DIR)
 
-        if self.admin_enable:
-            self.app.register_blueprint(admin_bp)
+    app = Flask(__name__,
+                template_folder=os.path.join(BASE_DIR, config.get("server.template_dir", "templates")),
+                static_folder=os.path.join(BASE_DIR, config.get("server.static_dir", "static")),
+                instance_path=instance_path or os.path.join(BASE_DIR, 'instance'))
+    app.extensions['iris'] = state
+    os.makedirs(app.instance_path, exist_ok=True)
 
-        try:
-            os.makedirs(self.app.instance_path)
-        except OSError:
-            pass
+    secret_key = config.get("secret_key")
+    if not secret_key:
+        raise RuntimeError("secret_key est obligatoire dans settings.yaml")
 
-        self.db_file = self.app_settings.get("database.filename", False)
-        self.app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{os.path.join(self.app.instance_path, self.db_file)}'
-        self.app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    database = os.path.join(app.instance_path, config.get("database.filename", "hub.db"))
+    app.config.update(
+        SECRET_KEY=secret_key,
+        SQLALCHEMY_DATABASE_URI=f'sqlite:///{database}',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SESSION_COOKIE_NAME='iris_session',
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE='Lax',
+        SESSION_COOKIE_SECURE=bool(config.get("app.cookie_secure", False)),
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=config.get("app.session_hours", 60)),
+    )
+    init_db(app)
+    state.registry = ScriptRegistry(os.path.join(BASE_DIR, 'fabric'))
+    state.runtime = Runtime(BASE_DIR, state.registry, os.path.join(app.instance_path, 'envs'),
+                            config.get("isolation.idle_timeout", 600), config.get("isolation.timeout", 300))
+    state.builder = Builder(app, state.runtime, config)
 
-        init_db(self.app)
+    # L'ordre compte : chronométrage, puis bannissement, puis CSRF
+    app.before_request(_start_timer)
+    if config.get("auto_protect.enable", False):
+        state.protect = Fail2Ban(app,
+                                 config.get("auto_protect.blacklist", []),
+                                 config.get("auto_protect.whitelist", []),
+                                 config.get("auto_protect.max_fail", 5),
+                                 config.get("auto_protect.fail_interval", 300),
+                                 config.get("auto_protect.ban_time", 300))
+    app.before_request(check_csrf)
+    app.after_request(attach_notifications)
+    app.after_request(_log_request)
+    app.jinja_env.filters.update(FILTERS)
+    app.jinja_env.globals["csrf_token"] = csrf_token   # visible aussi dans les macros importées
+    app.context_processor(lambda: {"home_enabled": bool(config.get("app.home", False)),
+                                   "admin_enabled": bool(config.get("app.admin", False))})
 
-        # Register request logging hooks
-        self.app.before_request(self._before_request_log)
-        self.app.after_request(self._after_request_log)
+    app.register_blueprint(api_bp)
+    if config.get("app.home", False):
+        app.register_blueprint(route_bp)
+    if config.get("app.admin", False):
+        app.register_blueprint(admin_bp)
 
-    def _before_request_log(self):
-        request.start_time = time.time()
-        # Capture request body. This might consume the stream for the main handler
-        # if it also tries to read the raw data. For form/json data, it's usually fine.
-        
-        # Exclude sensitive data from request_body for login and other sensitive paths
-        sensitive_paths = ['/admin/login', '/login'] # Add other sensitive paths if necessary
-        if request.path in sensitive_paths:
-            request.logged_request_body = "[SENSITIVE_DATA_OMITTED]"
-        else:
-            request.logged_request_body = request.get_data(as_text=True)
+    app.add_url_rule('/health', 'health', _health)
+    app.register_error_handler(404, _error_page(404))
+    app.register_error_handler(500, _error_page(500))
 
-    def _after_request_log(self, response):
-        try:
-            response_time_ms = int((time.time() - request.start_time) * 1000)
-            log_entry = LogSocket(
+    if config.get("server.behind_proxy", True):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_host=1, x_proto=1)
+
+    with app.app_context():
+        _create_default_users()
+        refresh_db()
+
+    return app
+
+
+def _start_timer():
+    request.start_time = time.time()
+
+
+def _log_request(response):
+    try:
+        body = None
+        if hub().config.get("logs.store_request_body", False) and request.path.startswith('/api/'):
+            body = redact_body(request)
+        with db.engine.begin() as conn:
+            conn.execute(LogSocket.__table__.insert().values(
                 timestamp=datetime.now(UTC),
                 ip_address=request.remote_addr,
                 method=request.method,
                 path=request.path,
                 status_code=response.status_code,
-                response_time_ms=response_time_ms,
-                request_body=getattr(request, 'logged_request_body', None) # Safely retrieve
-            )
-            db.session.add(log_entry)
+                response_time_ms=int((time.time() - request.start_time) * 1000),
+                request_body=body,
+            ))
+    except Exception as err:
+        # Un échec de journalisation ne doit pas casser la requête
+        print(f"Error logging request: {err}")
+    return response
+
+
+def _health():
+    try:
+        db.session.execute(text("SELECT 1"))
+        broken = ApiScript.query.filter(ApiScript.load_error.isnot(None)).count()
+    except Exception:
+        return jsonify(status="error"), 503
+    return jsonify(status="degraded" if broken else "ok", scripts_in_error=broken)
+
+
+def _error_page(code):
+    def handler(_error):
+        protect = hub().protect
+        if protect and request.path not in WHITELIST_PAGES:
+            protect.record_failure()
+        return render_template_string(error_404()), code
+    return handler
+
+
+def _create_default_users():
+    for username, role in (('admin', 'admin'), ('user', 'user')):
+        if not User.query.filter_by(username=username).first():
+            password = 'password'  # À changer après la première connexion
+            user = User(username=username, role=role, session_key=secrets.token_hex(32))
+            user.set_password(password)
+            db.session.add(user)
             db.session.commit()
-        except Exception as e:
-            # Log the error to console or a file, but don't break the request
-            print(f"Error logging request: {e}")
-            db.session.rollback() # Rollback in case of error
-
-        return response
-
-    def run_settings(self):
-        self.server_address = self.app_settings.get('server.host', '127.0.0.1')
-        self.port = self.app_settings.get('server.port', 4444)
-
-        self.app.config['SECRET_KEY'] = self.app_settings.get("secret_key", None)
-
-        self.app_mode = self.app_settings.get("app.mode", "DEV")
-        self.debug = self.app_settings.get("app.debug", False)
-
-        ## CONFIGURATION FAIL2BAN ##
-        self.enable_auto_protect = self.app_settings.get("auto_protect.enable", False)
-
-        if self.enable_auto_protect:
-            blacklist = self.app_settings.get("auto_protect.blacklist", [])
-            whitelist = self.app_settings.get("auto_protect.whitelist", [])
-            max_fail = self.app_settings.get("auto_protect.max_fail", 5)
-            fail_interval = self.app_settings.get("auto_protect.fail_interval", 300)
-            ban_time = self.app_settings.get("auto_protect.ban_time", 300)
-
-            self.protect = Fail2Ban(self.app, blacklist, whitelist, max_fail, fail_interval, ban_time)
-        ## CONFIGURATION FAIL2BAN ##
-        
-        #self.register_error_handlers()
-        self.app.errorhandler(404)(self.page_not_found)
-        self.app.errorhandler(500)(self.internal_server_error)
+            print(f"User '{username}' created with password '{password}'.")
 
 
-    def page_not_found(self, *args):
-        if self.enable_auto_protect and request.path not in self.whitelist_page:
-            response = self.protect.auto_protect()
-            if response:
-                return response
+def main():
+    os.chdir(BASE_DIR)  # les scripts de fabric utilisent des chemins relatifs
+    app = create_app()
+    state = app.extensions['iris']
+    config = state.config
+    host = config.get('server.host', '127.0.0.1')
+    port = config.get('server.port', 4444)
 
-        return render_template_string(error_404()), 404
-
-
-    def internal_server_error(self, *args):
-        if self.enable_auto_protect and request.path not in self.whitelist_page:
-            response = self.protect.auto_protect()
-            if response:
-                return response
-
-        return render_template_string(error_404()), 500
-
-    def setup_handler_logs(self):
-        # Configure Werkzeug logger for custom access log format
+    if str(config.get("app.mode", "DEV")).upper() == "PROD":
+        from waitress import serve
+        print(f"Iris en écoute sur http://{host}:{port} (waitress)")
+        serve(app, host=host, port=port, threads=config.get("server.threads", 16))
+    else:
         werkzeug_logger = logging.getLogger('werkzeug')
-        werkzeug_logger.setLevel(logging.INFO) # Set to INFO or DEBUG as needed
-
-        # Remove existing handlers to prevent duplicate output
-        for handler in list(werkzeug_logger.handlers):
-            werkzeug_logger.removeHandler(handler)
-
-        # Add our custom handler
-        werkzeug_logger.addHandler(CustomWerkzeugLogHandler())
-
-
-    def run_server(self):
-        # Ajoute ProxyFix
-        from werkzeug.middleware.proxy_fix import ProxyFix
-        self.app.wsgi_app = ProxyFix(self.app.wsgi_app, x_for=1, x_host=1)
-
-        if self.app_mode == "PROD":
-            serve(self.app, host=self.server_address, port=self.port)
-        else:
-            self.app.run(host=self.server_address, port=self.port, debug=True)
+        werkzeug_logger.setLevel(logging.INFO)
+        werkzeug_logger.handlers = [CustomWerkzeugLogHandler()]
+        if state.debug and host not in ('127.0.0.1', 'localhost'):
+            print("ATTENTION : app.debug expose le débogueur Werkzeug sur le réseau.")
+        app.run(host=host, port=port, debug=state.debug)
 
 
 if __name__ == '__main__':
-    # Initialiser les variables globales attendues par votre module d'authentification
-    __main__.auth_cache = {}
-    __main__.backend = Backend()
-
-    with  __main__.backend.app.app_context():
-        __main__.backend.run_settings()
-        __main__.backend.setup_handler_logs()
-
-        # Créer un utilisateur admin par défaut si aucun n'existe
-        if not User.query.filter_by(username='admin').first():
-            print("No admin user found. Creating a default one.")
-            admin_user = User(username='admin', role='admin')
-            password = 'password'
-            admin_user.set_password(password) # Changez ceci dans un environnement de production !
-            db.session.add(admin_user)
-            db.session.commit()
-            print(f"User '{admin_user.username}' created with password '{password}'.")
-
-        # Créer un utilisateur standard par défaut si aucun n'existe
-        if not User.query.filter_by(username='user').first():
-            print("No standard user found. Creating a default one.")
-            standard_user = User(username='user', role='user')
-            password = 'password'
-            standard_user.set_password(password) # Changez ceci dans un environnement de production !
-            db.session.add(standard_user)
-            db.session.commit()
-            print(f"User '{standard_user.username}' created with password '{password}'.")
-
-    __main__.backend.run_server()
-
-
+    main()

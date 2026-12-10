@@ -1,276 +1,290 @@
 <p align="center">
-  <img src="Iris/static/asset/iris_logo.png" alt="logo"/>
+  <img src="Iris/static/asset/iris_logo.png" alt="Logo Iris" width="120">
 </p>
 
-# Iris
+<h1 align="center">Iris</h1>
 
-Ce projet est un worker d'API conçu pour gérer diverses requêtes API, traiter des données et interagir avec des services externes. Il offre une solution robuste et évolutive pour la gestion des flux de travail API.
+<p align="center">Un hub d'APIs : déposez un script Python, il devient une API documentée, protégée et suivie.</p>
+
+![Catalogue des APIs](assets/accueil.png)
+
+Iris est un worker d'API écrit avec Flask. Chaque fichier du dossier `fabric/` contenant une fonction `@entrypoint` est exposé sur `/api/<nom_du_fichier>`, sans route à écrire. L'interface web permet de décider qui peut l'appeler, de la documenter et de suivre son usage.
+
+## Sommaire
+
+- [Fonctionnalités](#fonctionnalités)
+- [Aperçu](#aperçu)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Écrire une API](#écrire-une-api)
+- [Dépendances isolées](#dépendances-isolées)
+- [Appeler une API](#appeler-une-api)
+- [Accès et visibilité](#accès-et-visibilité)
+- [Variables d'environnement](#variables-denvironnement)
+- [Administration](#administration)
+- [Sécurité](#sécurité)
+- [Maintenance](#maintenance)
+- [Structure du projet](#structure-du-projet)
 
 ## Fonctionnalités
 
-*   **Gestion des requêtes API** : Traite efficacement les requêtes API entrantes.
-*   **Traitement des données** : Inclut des modules pour la manipulation et la transformation des données.
-*   **Intégration de services externes** : Conçu pour interagir de manière transparente avec diverses API et services externes.
-*   **Évolutivité** : Conçu pour être évolutif afin de gérer des charges croissantes.
-*   **Gestion des erreurs** : Gestion robuste des erreurs pour assurer la stabilité de l'application.
-*   **Journalisation** : Système de journalisation complet pour la surveillance et le débogage.
-*   **Authentification et Autorisation** : Authentification sécurisée des utilisateurs et gestion des jetons API.
-*   **Panneau d'administration** : Interface web pour la gestion des utilisateurs, des jetons API et la consultation des journaux.
+- **APIs à partir de scripts** : paramètres déduits de la signature de la fonction, scripts relus quand le fichier change.
+- **Dépendances isolées** : un environnement Python par API qui en a besoin, géré depuis l'interface, sans toucher à celui d'Iris.
+- **Catalogue web** : recherche, documentation en Markdown, essai en direct et commande `curl` prête à copier.
+- **Accès maîtrisé** : APIs publiques ou privées, masquées ou non, tokens limités à certaines APIs ou universels.
+- **Suivi** : appels, taux d'erreur, latence p95, santé de chaque API, journaux filtrables.
+- **Protection** : bannissement temporaire après des échecs répétés, liste noire et liste blanche.
+- **Comptes** : administrateurs et utilisateurs, avec des droits par API.
+- **Exploitation** : SQLite sans serveur à installer, purge et archivage des logs, point de contrôle `/health`.
 
-## Technologies Utilisées
+**Technologies** : Python, Flask, Waitress, SQLAlchemy et SQLite ; HTML, CSS et JavaScript sans framework.
 
-*   **Backend** : Python, Flask (waitress en mode prod)
-*   **Base de données** : SQLite (par défaut, configurable)
-*   **Frontend** : HTML, CSS, JavaScript
-*   **Authentification** : Système interne
-*   **Sécurité** : Système interne de Fail2Ban
+## Aperçu
 
-## Configuration et Installation
+Les captures utilisent des données fictives.
 
-Suivez ces étapes pour configurer et exécuter l'Iris localement : 
+### Documentation et essai d'une API
 
-1.  **Cloner le dépôt** :
-    ```bash
-    git clone https://github.com/zephyroff/iris.git
-    cd iris
-    ```
+![Documentation d'une API](assets/documentation.png)
 
-2.  **Créer un environnement virtuel** (recommandé) :
-    Assurez-vous d'avoir Python 3.8+ installé.
-    ```bash
-    python -m venv venv
-    ```
+### Vue d'ensemble
 
-3.  **Activer l'environnement virtuel** :
-    *   **Windows** :
-        ```bash
-        .\venv\Scripts\activate
-        ```
-    *   **macOS/Linux** :
-        ```bash
-        source venv/bin/activate
-        ```
+![Tableau de bord](assets/dashboard.png)
 
-4.  **Installer les dépendances** :
-    ```bash
-    pip install -r requirements.txt
-    ```
+### Atelier d'une API
 
-## Configuration
+![Atelier : dépendances et essai](assets/atelier.png)
 
-L'application utilise un fichier `settings.yaml` pour la configuration. Vous pouvez modifier ce fichier pour l'adapter à votre environnement.
+### Journaux
 
-**Structure du fichier `settings.yaml` :**
+![Journaux](assets/logs.png)
 
-```yaml
-server:
-  host: 127.0.0.1 # Adresse IP sur laquelle le serveur écoutera
-  port: 5000      # Port sur lequel le serveur écoutera
+### Utilisateurs
 
-  template_dir: templates # Répertoire des modèles HTML
-  static_dir: static      # Répertoire des fichiers statiques (CSS, JS, images)
+![Utilisateurs](assets/utilisateurs.png)
 
+### Connexion
 
-secret_key: your_super_secret_key_here # Clé secrète pour la sécurité des sessions Flask.
-                                       # CRITIQUE - Changez cette valeur en production.
+![Page de connexion](assets/connexion.png)
 
-app:
-  mode: dev    # Mode de l'application (par exemple, 'dev' pour développement, 'prod' pour production)
-  debug: False # Active/désactive le mode débogage de Flask. Définir à False en production.
+## Installation
 
-  auth: True   # Active/désactive le système d'authentification
-  admin: True  # Active/désactive le panneau d'administration
-  home: True   # Active/désactive la page d'accueil
-
-auto_protect:
-  enable: True     # Active/désactive le système de protection automatique (Fail2Ban-like)
-  blacklist: "null" # Liste noire d'adresses IP (sous forme de liste)
-  whitelist: "null" # Liste blanche d'adresses IP (sous forme de liste)
-  max_fail: 5      # Nombre maximal d'échecs avant bannissement
-  fail_interval: 300 # Intervalle de temps (en secondes) pour compter les échecs
-  ban_time: 300    # Durée du bannissement (en secondes)
-
-database:
-  engine: sqlite    # Moteur de base de données (actuellement 'sqlite' supporté)
-  filename: app.db  # Nom du fichier de base de données SQLite
-```
-
-## Initialisation de la Base de Données
-
-L'application utilise SQLite. Le fichier de base de données (`instance/hub.db` par défaut) sera créé automatiquement lors de la première exécution s'il n'existe pas. Aucune étape de migration explicite n'est généralement requise pour la configuration initiale avec SQLite, car `models/database.py` gère la création des tables.
-
-## Exécution de l'Application
-
-Pour démarrer le serveur de développement Flask :
+Il faut **Python 3.11 ou plus récent**.
 
 ```bash
+git clone https://github.com/ZephyrOff/Iris.git
+cd Iris/Iris
+python -m venv venv
+source venv/bin/activate          # Windows : .\venv\Scripts\activate
+pip install -r requirements.txt
+cp settings.example.yaml settings.yaml
+python -c "import secrets; print(secrets.token_hex(32))"   # à placer dans secret_key
 python app.py
 ```
 
-L'application s'exécutera généralement sur `http://127.0.0.1:5000`.
+L'application écoute sur `http://127.0.0.1:4444` avec la configuration d'exemple. La base `instance/hub.db` est créée au premier démarrage, et une base d'une version précédente est mise à niveau automatiquement.
 
-## Points d'API
+> [!WARNING]
+> Les comptes `admin` et `user` sont créés avec le mot de passe `password`. Changez-le dès la première connexion, ou désactivez le compte inutilisé.
 
-Les points d'API sont définis dans `views/api_views.py` et sont accessibles via le préfixe `/api/<nom_du_script>`.
+Sur une base neuve, les APIs sont **hors ligne et publiques** : réglez leur accès dans l'administration avant de les mettre en ligne.
 
-Les scripts d'API sont à ajouter dans le répertoire fabric. Pour les rendre compatible avec l'application, il faudrait ajouter le decorateur interne pour définir le point d'entrée de l'API/
-Par exemple:
+Pour un serveur Linux (service systemd, Apache en HTTPS, reprise des données), voir [INSTALL.md](INSTALL.md).
+
+## Configuration
+
+Tout se règle dans `settings.yaml`, à partir de [settings.example.yaml](Iris/settings.example.yaml).
+
+| Clé | Rôle | Exemple |
+|---|---|---|
+| `server.host`, `server.port` | Adresse et port d'écoute | `127.0.0.1`, `4444` |
+| `server.behind_proxy` | `true` derrière un reverse proxy, sinon `false` : l'IP cliente serait falsifiable | `true` |
+| `server.threads` | Requêtes traitées en parallèle en mode PROD | `16` |
+| `secret_key` | Clé de signature des sessions, à générer | |
+| `app.mode` | `PROD` (Waitress) ou `DEV` (serveur Flask) | `PROD` |
+| `app.debug` | Débogage Flask, à laisser à `false` en production | `false` |
+| `app.auth`, `app.admin`, `app.home` | Active l'authentification, l'administration, le catalogue | `true` |
+| `app.cookie_secure` | `true` si le site est servi en HTTPS | `false` |
+| `app.session_hours` | Durée d'une session | `60` |
+| `auto_protect.enable` | Active le bannissement automatique | `true` |
+| `auto_protect.blacklist`, `whitelist` | Listes d'adresses IP | `[]` |
+| `auto_protect.max_fail`, `fail_interval` | Nombre d'échecs tolérés, sur combien de secondes | `5`, `300` |
+| `auto_protect.ban_time` | Durée du bannissement en secondes | `300` |
+| `logs.retention_days` | Ancienneté conservée par `manage.py purge` | `90` |
+| `logs.store_request_body` | Journalise le corps des requêtes | `false` |
+| `database.filename` | Fichier SQLite, dans `instance/` | `hub.db` |
+| `packages.allow_install` | Autorise l'installation de paquets depuis l'interface | `true` |
+| `packages.proxy` | Proxy utilisé pour télécharger les paquets | `""` |
+| `packages.index_url` | Dépôt de paquets interne, sinon PyPI | `""` |
+| `isolation.idle_timeout` | Arrêt du processus d'une API isolée inactive, en secondes (`0` : jamais) | `600` |
+| `isolation.timeout` | Durée maximale d'un appel à une API isolée, en secondes (`0` : illimitée) | `300` |
+
+## Écrire une API
+
+Créez un fichier dans `fabric/`, par exemple `fabric/saluer.py` :
 
 ```python
 from core.decorator import entrypoint
 
+
 @entrypoint
-def saluer(nom: str, titre: str="Monsieur/Madame"):
-    """
-    Retourne un message de salutation personnalisé.
-    """
+def saluer(nom: str, titre: str = "Monsieur/Madame"):
     return {"message": f"Bonjour {titre} {nom} !"}
 ```
 
-**Authentification des API :**
+L'API est disponible sur `/api/saluer` : ouvrez la vue d'ensemble pour qu'elle apparaisse, puis mettez-la en ligne.
 
-Les scripts API peuvent être configurés comme `public` ou `non-public` via le panneau d'administration.
+- Les paramètres de la fonction sont ceux de l'URL. Sans valeur par défaut, un paramètre est obligatoire.
+- Les valeurs arrivent **en texte**, quelle que soit l'annotation : convertissez-les vous-même (`int(jours)`).
+- La fonction renvoie un objet sérialisable en JSON. Une réponse contenant `error`, ou `status: "error"`, est comptée comme erreur applicative.
+- Le module est chargé une fois puis réutilisé, et les appels sont concurrents : pas d'objet modifiable au niveau du module (ouvrez la session SQL dans la fonction).
+- Un module annexe importé par le script n'est relu qu'au redémarrage (au prochain appel pour une API isolée).
 
-*   **Scripts Publics** : Ne nécessitent aucune authentification.
-*   **Scripts Non-Publics** : Nécessitent une authentification via un jeton API valide.
+Deux exemples sont fournis : [demo_bonjour.py](Iris/fabric/demo_bonjour.py) et [demo_contexte.py](Iris/fabric/demo_contexte.py).
 
-Pour les scripts non-publics, les requêtes API doivent inclure un jeton dans l'en-tête `Authorization` au format `Bearer <votre_jeton_api>`.
+La description et la documentation (Markdown) se saisissent dans l'administration, menu « ⋯ » de l'API puis « Modifier ».
 
-**Types de jetons API :**
+## Dépendances isolées
 
-*   **Jeton d'application (`app` type)** : Ce jeton est lié à des scripts API spécifiques. Il ne peut accéder qu'aux scripts pour lesquels il a été explicitement autorisé via le panneau d'administration.
-*   **Jeton universel (`universal` type)** : Ce jeton a accès à tous les scripts API non-publics.
+Par défaut, un script s'exécute dans Iris, avec ses paquets. S'il a besoin d'autres bibliothèques ou de versions différentes, isolez-le : menu « ⋯ » de l'API puis **Atelier**.
 
-**Exemple d'en-tête d'authentification :**
+1. Iris analyse le script et les modules locaux qu'il importe, puis propose la liste des paquets, pilotes de base de données compris.
+2. Vous la vérifiez, la complétez au besoin, puis cliquez sur **Installer et isoler**. Rien n'est installé sans cette validation.
+3. Iris construit l'environnement, vérifie que le script s'y charge, puis le met en service. En cas d'échec, l'ancien reste en place.
+
+La liste est enregistrée avec les versions dans `<nom>.requirements.txt`, à côté du script. Pour ajouter ou retirer un paquet, modifiez-la puis reconstruisez. L'**essai** exécute réellement le script et affiche le résultat, l'erreur complète et les sorties.
+
+Chaque API isolée a son propre processus, démarré au premier appel et arrêté après inactivité.
+
+- Il faut que `python -m venv` fonctionne (paquet `python3-venv` sur Debian) et que le serveur puisse télécharger des paquets, au besoin par un proxy.
+- Un environnement isole les dépendances, **pas les droits** : le script s'exécute avec ceux d'Iris. Un fichier importé par deux APIs reste partagé.
+- `context.request` est une copie de la requête, sans les fichiers envoyés, et le script ne peut pas renvoyer d'objet `Response` de Flask.
+
+## Appeler une API
+
+```bash
+# API publique
+curl "https://iris.example.net/api/demo_bonjour?nom=Alex&langue=en"
+
+# API privée
+curl -H "Authorization: Bearer $TOKEN" "https://iris.example.net/api/saluer?nom=Alex"
 ```
-Authorization: Bearer VOTRE_JETON_API_ICI
-```
 
-**Exemple de point d'API : `/api/salutation`**
+| Code | Signification |
+|---|---|
+| `200` | Réponse du script (qui peut annoncer une erreur applicative) |
+| `400` | Paramètre obligatoire manquant |
+| `401` | API privée appelée sans token |
+| `403` | Token invalide, désactivé ou sans droit sur l'API, ou adresse IP bloquée |
+| `404` | API inconnue |
+| `500` | Erreur pendant l'exécution ou script impossible à charger |
+| `503` | API hors ligne, ou environnement isolé à reconstruire |
+| `504` | API isolée : durée maximale dépassée |
 
-*   **GET /api/salutation** : Renvoie un message de salutation.
-    *   **Réponse** : `{"message": "Bonjour depuis Iris !"}`
+## Accès et visibilité
 
-*   **POST /api/salutation** : Accepte un nom et renvoie une salutation personnalisée.
-    *   **Corps de la requête (JSON)** :
-        ```json
-        {
-            "name": "John Doe"
-        }
-        ```
-    *   **Réponse** : `{"message": "Bonjour, John Doe !"}`
+Deux réglages indépendants s'appliquent à chaque API :
 
-*(Une documentation API plus détaillée serait généralement générée ou fournie séparément pour une API de production.)*
+| Réglage | Effet |
+|---|---|
+| **Publique** | Appel sans token |
+| **Privée** | Appel avec un token autorisé |
+| **Masquée** | Absente du catalogue ; l'appel reste régi par le réglage public ou privé |
 
-## Variables d'Environnement pour les Scripts et les Jetons API
+> [!IMPORTANT]
+> Une API non masquée est visible de tous sur le catalogue, **documentation comprise, même si elle est privée** : n'y écrivez aucun secret. La documentation d'une API masquée demande une connexion avec un droit sur cette API.
 
-Iris permet de définir des variables d'environnement spécifiques pour chaque script API et chaque jeton API. Ces variables sont accessibles au moment de l'exécution du script via le contexte de l'environnement.
+### Tokens
 
-### Définition des Variables d'Environnement
+- **Application** : limité aux APIs sélectionnées.
+- **Universel** : accès à toutes les APIs, création réservée aux administrateurs.
 
-Les variables d'environnement peuvent être définies via le panneau d'administration :
+Un token peut être désactivé sans être supprimé.
 
-*   **Pour les Scripts API** : Dans la section "API Scripts", cliquez sur le bouton "Env Vars" à côté du script souhaité.
-*   **Pour les Jetons API** : Dans la section "API Tokens", cliquez sur le bouton "Env Vars" à côté du jeton souhaité.
+## Variables d'environnement
 
-Une modale s'ouvrira, vous permettant d'ajouter, de modifier ou de supprimer des paires clé-valeur. Ces variables seront stockées sous forme de JSON dans la base de données.
-
-### Accès aux Variables d'Environnement dans un Script API
-
-Dans votre script API (fichier `.py` dans le répertoire `fabric/`), vous pouvez récupérer l'instance de l'environnement actuel et accéder à ces variables.
-
-L'instance de l'environnement (`api_context`) contient les variables d'environnement définies pour le script *et* pour le jeton utilisé, avec les variables du jeton ayant priorité en cas de conflit de clés.
+Chaque API et chaque token peut porter des paires clé/valeur, saisies dans l'administration (menu « ⋯ » puis « Variables »). C'est l'endroit où mettre mots de passe et clés plutôt que dans le code des scripts.
 
 ```python
 from core.decorator import entrypoint
 from core.environment_manager import get_environment
 
+
 @entrypoint
-def mon_script_api(param1, param2):
-    # Récupérer l'instance de l'environnement
-    api_context = get_environment()
-
-    # Accéder aux variables d'environnement
-    # api_context.environment_vars est un dictionnaire
-    ma_variable_script = api_context.script_environment_vars.get("MA_VARIABLE_SCRIPT", "valeur_par_defaut_script")
-    ma_variable_token = api_context.token_environment_vars.get("MA_VARIABLE_TOKEN", "valeur_par_defaut_token")
-
-    # Exemple d'utilisation
-    message = f"Script exécuté avec: {param1}, {param2}. " \
-              f"Variable script: {ma_variable_script}. " \
-              f"Variable token: {ma_variable_token}."
-
-    # Vous pouvez aussi accéder à d'autres informations du contexte API
-    # par exemple, les détails de la requête HTTP
-    # request_method = api_context.request.method
-    # request_path = api_context.request.path
-
-    return {"status": "success", "message": message}
+def mon_api():
+    context = get_environment()
+    serveur = context.script_environment_vars.serveur or "localhost"   # variable de l'API
+    service = context.token_environment_vars.service or "inconnu"      # variable du token
+    return {"serveur": serveur, "service": service}
 ```
 
-`script_environment_vars` permet d'accéder aux variables configurées au niveau de l'api
+| Attribut du contexte | Contenu |
+|---|---|
+| `script_environment_vars` | Variables de l'API |
+| `token_environment_vars` | Variables du token utilisé (distinctes de celles de l'API) |
+| `token` | Token utilisé, pour une API privée |
+| `username` | Utilisateur connecté, le cas échéant |
+| `request` | Requête HTTP (méthode, en-têtes, corps...) |
 
-`token_environment_vars` permet d'accéder aux variables configurées au niveau du token
+Une variable absente vaut `None` : pour une valeur par défaut, écrivez `vars.nom or "défaut"`.
 
-`token` permet d'accéder au token utilisé
+## Administration
 
-`username` permet d'accéder au nom d'utilisateur si celui-ci est connecté
+L'administration est accessible sur `/admin`.
 
+| Page | Contenu | Réservée aux admins |
+|---|---|---|
+| Vue d'ensemble | APIs et tokens ; statistiques sur 24 h ou 7 jours et réglage des APIs pour les admins | En partie |
+| Utilisateurs | Comptes, rôles, droits par API, activation | Oui |
+| Atelier (menu d'une API) | Dépendances, environnement isolé et essai | Oui |
+| Logs | Journaux système, web, API et HTTP, filtres et détail | Oui |
+| IP bannies | Blocages en cours, historique, déblocage | Oui |
+| Catalogue | Retour à l'accueil | |
 
+Un utilisateur simple gère ses propres tokens, sur les APIs auxquelles il a droit. `Ctrl+K` ouvre la recherche rapide.
 
-## Panneau d'Administration
+## Sécurité
 
-<p align="center">
-  <img src="assets/admin_panel.png" alt="logo"/>
-</p>
+- Mots de passe hachés, protection CSRF, sessions révoquées au changement de mot de passe.
+- Les valeurs des tokens ne sont pas écrites dans les journaux.
+- Exposez Iris en HTTPS derrière un reverse proxy, avec `behind_proxy: true` et `cookie_secure: true`.
+- Installer un paquet exécute du code sur le serveur : réservé aux administrateurs, et désactivable avec `packages.allow_install: false`.
+- Les scripts de `fabric/` s'exécutent avec les droits du processus Iris : n'y déposez que du code de confiance.
 
-Le panneau d'administration fournit une interface web complète pour gérer l'application. Il est accessible à l'adresse `/admin` et nécessite une connexion utilisateur.
+## Maintenance
 
-**Identifiants par défaut (à modifier via le panneau d'administration après la première connexion) :**
-*   Nom d'utilisateur : `admin`
-*   Mot de passe : `password`
+Depuis le dossier de l'application :
 
-### Pages et Fonctionnalités du Panneau d'Administration
+```bash
+python manage.py stats                  # taille et volume des journaux
+python manage.py archive                # copie de la base
+python manage.py purge --days 90 --yes  # archive puis supprime les vieux logs
+python manage.py scrub --yes            # efface tokens et corps de requête déjà journalisés
+python manage.py vacuum                 # récupère l'espace disque
+```
 
-*   **Tableau de Bord (`/admin`)** :
-    *   Aperçu général de l'état du système.
-    *   Fournit un accès rapide aux principales sections de gestion.
+`GET /health` renvoie l'état du hub et le nombre de scripts en erreur.
 
-*   **Gestion des Utilisateurs ** :
-    *   **Création d'utilisateurs** : Ajouter de nouveaux comptes utilisateurs avec des rôles spécifiques (admin/utilisateur).
-    *   **Modification d'utilisateurs** : Mettre à jour les informations des utilisateurs existants, y compris le nom d'utilisateur, l'e-mail, le rôle et les permissions d'accès aux API.
-    *   **Suppression d'utilisateurs** : Retirer des comptes utilisateurs du système.
-    *   **Activation/Désactivation** : Contrôler l'état actif des comptes utilisateurs.
+## Structure du projet
 
-*   **Gestion des Jetons API (section Tokens)** :
-    *   **Création de jetons** : Générer de nouveaux jetons API (de type `app` ou `universal`).
-    *   **Modification de jetons** : Mettre à jour la description, l'état d'activité et les permissions des jetons existants.
-    *   **Variables d'Environnement des Jetons** : Définir des paires clé-valeur spécifiques à chaque jeton, accessibles dans les scripts API.
-    *   **Activation/Désactivation** : Contrôler l'état actif des jetons API.
-    *   **Suppression de jetons** : Retirer des jetons API du système.
+```
+.
+├── assets/                  captures d'écran
+├── Iris/                    application
+│   ├── app.py               point d'entrée
+│   ├── manage.py            maintenance des journaux
+│   ├── settings.example.yaml
+│   ├── core/                authentification, protection, scripts, environnements, statistiques
+│   ├── fabric/              scripts d'API
+│   ├── models/              base de données
+│   ├── static/              CSS, JavaScript, logo
+│   ├── templates/           pages HTML
+│   └── views/               routes (catalogue, API, administration)
+├── INSTALL.md               déploiement sur un serveur Linux
+├── changelog.md
+└── test_api.py              appel d'une API en ligne de commande
+```
 
-*   **Gestion des Scripts API (section Scripts)** :
-    *   **Visibilité** : Définir si un script est `public` (accessible sans jeton) ou `non-public` (nécessite un jeton).
-    *   **État en ligne** : Activer ou désactiver un script API, le rendant disponible ou non pour les requêtes.
-    *   **Variables d'Environnement des Scripts** : Définir des paires clé-valeur spécifiques à chaque script, accessibles dans les scripts API.
+## Licence
 
-*   **Visionneuse de Journaux** :
-    *   Consulter les journaux d'activité de l'application, classés par type (système, web, API, socket).
-    *   Permet de filtrer les journaux pour faciliter le débogage et la surveillance.
-
-*   **Gestion des Adresses IP Bannies** :
-    *   Consulter la liste des adresses IP actuellement bannies par le système `auto_protect`.
-    *   Permet de dé-bannir manuellement des adresses IP.
-
-## Structure du Projet
-
-*   `app.py` : Le point d'entrée principal de l'application Flask.
-*   `requirements.txt` : Liste toutes les dépendances Python.
-*   `settings.yaml` : Fichier de configuration de l'application.
-*   `core/` : Contient la logique principale de l'application telle que l'authentification, la configuration, la gestion des erreurs, la journalisation et les décorateurs.
-*   `fabric/` : Contient les scripts API exécutables par le worker (par exemple, `salutation.py`, `test_worker.py`).
-*   `instance/` : Stocke les données spécifiques à l'instance, y compris la base de données SQLite (`hub.db`).
-*   `models/` : Définit les modèles de base de données et les interactions (`database.py`).
-*   `static/` : Actifs statiques comme les CSS, JavaScript et les images.
-*   `templates/` : Modèles HTML pour le rendu des pages web, y compris les modèles du panneau d'administration.
-*   `views/` : Définit les blueprints et les routes Flask pour différentes parties de l'application (par exemple, `api_views.py` pour l'API, `admin_views.py` pour le panneau d'administration, `views.py` pour les pages web générales).
+[MIT](LICENSE)

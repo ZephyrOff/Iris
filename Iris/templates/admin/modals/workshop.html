@@ -1,0 +1,73 @@
+{% from '_macros.html' import drawer_head, icon %}
+{{ drawer_head('Atelier : ' ~ script_obj.id) }}
+<div id="workshop" data-status="{{ url_for('admin.build_status', script_id=script_obj.id) }}"
+     data-reload="{{ url_for('admin.workshop', script_id=script_obj.id) }}" data-building="{{ '1' if build.state == 'building' }}"></div>
+
+<div class="row">
+    {% if script_obj.env_name %}
+        <span class="tag accent">Environnement isolé</span>
+        {% if not ready %}<span class="dot bad">À reconstruire</span>
+        {% else %}<span class="dot {{ 'ok' if running else 'off' }}">{{ 'Processus actif' if running else 'En veille, démarre au prochain appel' }}</span>{% endif %}
+    {% else %}
+        <span class="tag">Exécutée dans Iris</span>
+    {% endif %}
+</div>
+{% if error %}<div class="alert bad"><span class="dot bad"><span style="white-space: normal">{{ error }}</span></span></div>{% endif %}
+
+<h2>Dépendances</h2>
+<form id="build-form" data-url="{{ url_for('admin.build_environment', script_id=script_obj.id) }}">
+    <label class="field"><span>Un paquet par ligne <span class="muted">ajoutez ou retirez, puis reconstruisez</span></span>
+        <textarea class="input mono" name="requirements" id="requirements" rows="5" spellcheck="false" {% if not allowed %}readonly{% endif %}>{{ lines | join('\n') }}</textarea>
+    </label>
+    {% if suggestions %}
+    <div class="row"><span class="muted small">Détecté dans le code, absent de la liste :</span>
+        {% for item in suggestions %}<button type="button" class="btn btn-line" data-add-package="{{ item.line }}">{{ icon('plus', 14) }} {{ item.name }}</button>{% endfor %}
+    </div>
+    {% endif %}
+    {% if unsure %}
+    <div class="muted small">Nom à vérifier : {% for item in unsure %}{{ item.name }}{{ ', ' if not loop.last }}{% endfor %}.
+        Le nom du paquet est parfois différent de celui du module importé.</div>
+    {% endif %}
+    {% if allowed %}
+    <div class="row">
+        <button type="submit" class="btn btn-main" {% if build.state == 'building' %}disabled{% endif %}>
+            {{ 'Reconstruire' if script_obj.env_name else 'Installer et isoler' }}</button>
+        {% if script_obj.env_name %}
+        <button type="button" class="btn btn-text" data-disable="{{ url_for('admin.disable_isolation', script_id=script_obj.id) }}">Revenir à l'exécution dans Iris</button>
+        {% endif %}
+    </div>
+    {% else %}
+    <div class="muted small">L'installation depuis l'interface est désactivée.</div>
+    {% endif %}
+</form>
+
+<div class="col" id="build-panel" {% if not build.log %}hidden{% endif %}>
+    <span class="muted small" id="build-title">{{ 'Construction en cours...' if build.state == 'building' else 'Dernière construction' }}</span>
+    <pre class="console" id="build-log">{{ build.log }}</pre>
+    <div class="row" id="build-missing" hidden></div>
+</div>
+
+<h2>Essai</h2>
+<div class="muted small">Le script est réellement exécuté, écritures comprises, avec l'environnement en service.</div>
+<form id="test-form" data-url="{{ url_for('admin.test_script', script_id=script_obj.id) }}" autocomplete="off">
+    {% for param in params %}
+    <label class="field">
+        <span><span class="mono">{{ param.name }}</span> <span class="muted">{{ param.type }}{{ ', requis' if param.required else ', facultatif' }}</span></span>
+        <input class="input" name="param_{{ param.name }}" {% if param.required %}required{% endif %}>
+    </label>
+    {% endfor %}
+    <label class="field"><span>Token <span class="muted">pour ses variables</span></span>
+        <select class="input" name="token_id">
+            <option value="">Sans token</option>
+            {% for token in tokens %}<option value="{{ token.id }}">{{ token.name }}</option>{% endfor %}
+        </select>
+    </label>
+    <div class="row"><button type="submit" class="btn">Lancer l'essai {{ icon('arrow', 16) }}</button></div>
+</form>
+
+<div class="col" id="test-result" hidden>
+    <span id="test-status"></span>
+    <pre id="test-body"></pre>
+    <div class="row" id="test-missing" hidden></div>
+    <div class="col" id="test-output-block"><span class="muted small">Sorties (print, journaux)</span><pre class="console" id="test-output"></pre></div>
+</div>

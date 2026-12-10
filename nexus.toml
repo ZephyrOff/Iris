@@ -1,9 +1,9 @@
 [project]
 name = "Iris"
-version = "1.1.1"
+version = "2.0.0"
 description = "Centralisateur d'api"
 mainfile = "app.py"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 
 [project.metadata]
 authors = ["ZephyrOff"]
@@ -23,23 +23,22 @@ documentation = ""
 
 [project.dependencies]
 flask = "N.A"
-zpp_store = "N.A"
 werkzeug = "N.A"
-pyjwt = "N.A"
-zpp_color = "N.A"
 flask_sqlalchemy = "N.A"
 SQLAlchemy = "N.A"
 pyyaml = "N.A"
+waitress = "N.A"
+zpp_store = "N.A"
+zpp_color = "N.A"
 requests = "N.A"
-pycryptodome = "N.A"
-cryptography = "N.A"
+pyodbc = "N.A"
 
 [project.dependencies.windows]
 
 [project.dependencies.linux]
 
 [project.build]
-packages = ["os", "datetime", "time", "logging", "functools", "hashlib", "secrets", "uuid", "sys", "re", "ipaddress", "ast", "importlib", "inspect", "json", "flask", "zpp_store", "werkzeug", "pyjwt", "yaml", "zpp_color", "flask_sqlalchemy"]
+packages = ["argparse", "ast", "atexit", "base64", "dataclasses", "datetime", "decimal", "email", "functools", "hmac", "importlib", "inspect", "io", "ipaddress", "itertools", "json", "logging", "os", "pathlib", "re", "secrets", "shutil", "sqlite3", "subprocess", "sys", "threading", "time", "traceback", "urllib", "uuid", "flask", "flask_sqlalchemy", "sqlalchemy", "waitress", "werkzeug", "yaml", "zpp_color", "zpp_store"]
 includes = ["core", "models", "views"]
 excludes = []
 include_files = []

@@ -1,78 +1,71 @@
-import importlib.util
-import sys
-import inspect
-from models.database import db, ApiScript
 from pathlib import Path
+from models.database import db, ApiScript
 from core.logging import logs
+from core.state import hub
+
+NO_ENTRYPOINT = "Aucun @entrypoint trouvé"
 
 
-def refresh_db(FABRIC_DIR):
-    fabric_path = Path(FABRIC_DIR)
-
-    # Scripts trouvés sur le FS : {basename: path_rel}
-    scripts_in_fs = {}
-    for p in fabric_path.rglob("*.py"):
-        if p.is_file() and p.name != "core.py":
-            script_id = p.stem
-            script_path_rel = str(p.relative_to(fabric_path))
-            
-            # Dynamically load the module and check for entrypoint decorator
-            try:
-                spec = importlib.util.spec_from_file_location(script_id, p)
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[script_id] = module
-                spec.loader.exec_module(module)
-
-                has_entrypoint = False
-                for name, obj in inspect.getmembers(module):
-                    if inspect.isfunction(obj) and hasattr(obj, '_is_entrypoint') and obj._is_entrypoint:
-                        has_entrypoint = True
-                        break
-                
-                if has_entrypoint:
-                    scripts_in_fs[script_id] = script_path_rel
-                else:
-                    logs(f"Script {script_id} ignored: no entrypoint decorator found.", status='info', component='system')
-
-            except Exception as e:
-                logs(f"Error loading script {script_id} from {p}: {e}", status='error', component='system')
-                continue
-
-    # Scripts en DB sous forme {id: path}
-    db_rows = db.session.query(ApiScript.id, ApiScript.path).all()
-    scripts_in_db = {row[0]: row[1] for row in db_rows}
-
-    # Ajouts : id présent sur FS mais pas en DB
-    to_add = scripts_in_fs.keys() - scripts_in_db.keys()
-
-    # Suppressions : id présent en DB mais plus sur FS
-    to_delete = scripts_in_db.keys() - scripts_in_fs.keys()
-
-    # Mises à jour : id présent mais chemin différent
-    to_update = {
-        script_id
-        for script_id in (scripts_in_fs.keys() & scripts_in_db.keys())
-        if scripts_in_fs[script_id] != scripts_in_db[script_id]
-    }
-
+def _declares_entrypoint(path):
     try:
-        # Ajout
-        for script_id in to_add:
-            db.session.add(ApiScript(id=script_id, path=scripts_in_fs[script_id], is_online=False))
-            logs(f"api {script_id} ajouté dans la base", status='info', component='system')
+        return "@entrypoint" in Path(path).read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return False
 
-        # Suppression
-        if to_delete:
-            db.session.query(ApiScript).filter(ApiScript.id.in_(list(to_delete))).delete(synchronize_session=False)
-            logs(f"Suppression des api obsolète dans la DB : {', '.join(to_delete)}", status='info', component='system')
 
-        # Mise à jour du chemin
-        for script_id in to_update:
-            logs(f"api {script_id} mise à jour dans la base", status='info', component='system')
-            script_obj = db.session.query(ApiScript).get(script_id)
-            script_obj.path = scripts_in_fs[script_id]
+def refresh_db():
+    """Synchronise la table des APIs avec le dossier fabric.
 
-        db.session.commit()
-    except Exception as err:
-        logs(f"Erreur lors de la synchronisation des scripts", status='error', component='system', result=err)
-        raise
+    Un script qui ne se charge plus est marqué en erreur et conserve sa configuration.
+    Seule la disparition du fichier supprime l'entrée.
+    """
+    registry = hub().registry
+    files = {}  # {id: [chemins relatifs]}
+    for p in sorted(registry.fabric_dir.rglob("*.py")):
+        if p.is_file() and p.name != "core.py":
+            files.setdefault(p.stem, []).append(str(p.relative_to(registry.fabric_dir)))
+
+    rows = {s.id: s for s in ApiScript.query.all()}
+    # Journalisé après le commit : une écriture ouverte bloquerait celle des logs
+    messages = []
+
+    for script_id, paths in files.items():
+        row = rows.get(script_id)
+        # En cas d'homonymes, le chemin déjà connu est prioritaire, puis celui qui a un entrypoint
+        paths.sort(key=lambda p: (not (row and row.path == p),
+                                  not _declares_entrypoint(registry.path_of(p))))
+        relpath = paths[0]
+        if row is None and not _declares_entrypoint(registry.path_of(relpath)):
+            continue
+
+        if row is not None and row.env_name:
+            # API isolée : ses dépendances ne sont pas dans Iris, on ne l'importe pas ici
+            error = hub().runtime.load_error(script_id, relpath, row.env_name)
+        else:
+            script = registry.load(relpath)
+            error = script.error or (None if script.func else NO_ENTRYPOINT)
+
+        if row is None:
+            if not script.error and not script.func:
+                continue
+            row = ApiScript(id=script_id, path=relpath, is_online=False)
+            db.session.add(row)
+            messages.append((f"api {script_id} ajoutée dans la base", 'info'))
+
+        if error and row.load_error != error:
+            messages.append((f"api {script_id} en erreur: {error}", 'error'))
+        row.path = relpath
+        row.load_error = error
+
+    for script_id in rows.keys() - files.keys():
+        row = rows[script_id]
+        row.tokens_with_access = []
+        row.users_with_permission = []
+        db.session.delete(row)
+        hub().runtime.forget(script_id)
+        hub().builder.remove(script_id)
+        messages.append((f"Fichier disparu, api {script_id} supprimée de la base", 'info'))
+
+    db.session.commit()
+    for message, status in messages:
+        logs(message, status=status, component='system')

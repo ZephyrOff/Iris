@@ -1,41 +1,61 @@
-<div id="banned-ips-table-wrapper">
-    <h2 class="text-3xl font-bold text-gray-800 mb-6">Banned IPs</h2>
+{% from '_macros.html' import icon %}
+<div class="row between">
+    <h1>IP bannies</h1>
+    <span class="dot {{ 'ok' if protection else 'off' }}">{{ 'Protection active' if protection else 'Protection désactivée' }}</span>
+</div>
 
-    <div class="overflow-x-auto shadow-lg rounded-lg border border-gray-100">
-        <table class="min-w-full divide-y divide-gray-200">
-            <thead class="bg-gray-50">
-                <tr>
-                    <th class="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">IP Address</th>
-                    <th class="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Banned At</th>
-                    <th class="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ban End Time</th>
-                    <th class="py-3 px-6 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                </tr>
-            </thead>
-            <tbody class="bg-white divide-y divide-gray-200">
-                {% for item in banned_ips %}
-                <tr class="hover:bg-gray-50 transition duration-150 ease-in-out">
-                    <td class="py-4 px-6 whitespace-nowrap text-sm font-medium text-gray-900">{{ item.ip }}</td>
-                    <td class="py-4 px-6 whitespace-nowrap text-sm text-gray-700">{{ item.ban_time }}</td>
-                    <td class="py-4 px-6 whitespace-nowrap text-sm text-gray-700">{{ item.ban_end_time }}</td>
-                    <td class="py-4 px-6 whitespace-nowrap text-sm font-medium">
-                        <form data-form-ajax data-update-target="banned-ips-table-wrapper" method="post" action="{{ url_for('admin.unban_ip', ip=item.ip) }}">
-                            <button type="submit"
-                                    class="flex items-center font-semibold py-2 px-4 rounded-md
-                                           shadow-sm transition duration-300 ease-in-out transform hover:-translate-y-0.5 button-active">
-                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V3m0 7.5a2.25 2.25 0 01-4.5 0v-7.5" />
-                                </svg>
-                                Unban
-                            </button>
-                        </form>
-                    </td>
-                </tr>
+<div class="kpis">
+    <div class="kpi"><span class="muted">Bans en cours</span><strong>{{ banned_ips | length }}</strong></div>
+    <div class="kpi"><span class="muted">Bans sur 7 jours</span><strong>{{ week_bans | number }}</strong></div>
+</div>
+
+{% if banned_ips %}
+<div class="grid">
+    {% for item in banned_ips %}
+    <article class="card">
+        <div class="row between"><span class="mono" style="font-size: 19px">{{ item.ip }}</span><span class="tag warn">encore {{ item.left }}</span></div>
+        <div role="img" aria-label="Temps restant" style="height: 6px; border-radius: 3px; background: var(--soft)">
+            <div style="height: 6px; width: {{ item.percent }}%; border-radius: 3px; background: var(--warn)"></div>
+        </div>
+        <div class="muted small">Banni à {{ item.start }}, libéré à {{ item.end }}</div>
+        <div class="row">
+            <form data-ajax method="post" action="{{ url_for('admin.unban_ip', ip=item.ip) }}" style="margin: 0">
+                <button type="submit" class="btn">Débannir</button>
+            </form>
+            <a href="#" class="btn btn-text" data-path="{{ url_for('admin.logs_content', log_type='api', ip_address_filter=item.ip) }}">Voir ses appels {{ icon('arrow', 15) }}</a>
+        </div>
+    </article>
+    {% endfor %}
+</div>
+{% else %}
+<section class="card"><div class="empty">Aucune IP bannie en ce moment.</div></section>
+{% endif %}
+
+<div class="row" style="align-items: flex-start">
+    <section class="card" style="flex: 999 1 520px">
+        <h2>Historique</h2>
+        <table class="table">
+            <thead><tr><th scope="col">Date (UTC)</th><th scope="col">Événement</th></tr></thead>
+            <tbody>
+                {% for event in history %}
+                <tr><td class="mono">{{ event.timestamp.strftime('%d/%m %H:%M') }}</td><td>{{ event.message }}</td></tr>
                 {% else %}
-                <tr>
-                    <td colspan="4" class="text-center py-4">No banned IPs found.</td>
-                </tr>
+                <tr><td colspan="2" class="empty">Aucun événement enregistré.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
-    </div>
+    </section>
+    {% if protection %}
+    <section class="card" style="flex: 1 1 260px">
+        <h2>Règles</h2>
+        <dl class="facts">
+            <dt>Échecs avant ban</dt><dd>{{ protection.max_fail }}</dd>
+            <dt>Fenêtre observée</dt><dd>{{ protection.fail_interval | seconds }}</dd>
+            <dt>Durée du ban</dt><dd>{{ protection.ban_time | seconds }}</dd>
+            <dt>Liste blanche</dt><dd>{{ protection.whitelist | join(', ') or 'vide' }}</dd>
+            <dt>Liste noire</dt><dd>{{ protection.blacklist | join(', ') or 'vide' }}</dd>
+        </dl>
+        <div class="muted small">Réglées dans settings.yaml</div>
+    </section>
+    {% endif %}
 </div>

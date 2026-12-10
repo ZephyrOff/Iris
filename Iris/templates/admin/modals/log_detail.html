@@ -1,0 +1,16 @@
+{% from '_macros.html' import drawer_head, icon %}
+{{ drawer_head(title) }}
+<div class="muted small">{{ log.timestamp.strftime('%d/%m/%Y à %H:%M:%S') }} UTC</div>
+{% if state %}<div><span class="tag {{ state | tone }}">{{ state }}</span></div>{% endif %}
+<dl class="facts">
+    {% for label, value in facts if value not in (none, '') %}
+    <dt>{{ label }}</dt><dd>{{ value }}</dd>
+    {% endfor %}
+</dl>
+{% for label, value in blocks if value %}
+<div class="col">
+    <div class="row between"><span class="muted small">{{ label }}</span>
+        <button type="button" class="icon-btn" data-copy="#block-{{ loop.index }}" aria-label="Copier : {{ label }}">{{ icon('copy', 16) }}</button></div>
+    <pre id="block-{{ loop.index }}">{{ value }}</pre>
+</div>
+{% endfor %}

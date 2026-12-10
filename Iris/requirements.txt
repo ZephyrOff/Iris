@@ -1,12 +1,11 @@
-Flask
-Werkzeug
-Flask-SQLAlchemy
-SQLAlchemy
-PyJWT
-PyYAML
-zpp_store
-zpp_color
-requests
-cryptography
-pony
-zpp_store
+Flask==3.1.1
+Werkzeug==3.1.3
+Flask-SQLAlchemy==3.1.1
+SQLAlchemy==2.0.43
+PyYAML==6.0.2
+waitress==3.0.2
+zpp_store==0.5.0
+zpp_color==1.0.4
+# utilisés par les scripts de fabric/
+requests==2.32.4
+pyodbc==5.2.0
